@@ -532,6 +532,144 @@ core.addEventListener("keydown", event => {
 window.addEventListener("pagehide", stopCamera);
 
 </script>
+<script>
+const jarvisMemory = [
+  {
+    role: "system",
+    content: "You are JARVIS, a helpful British AI assistant. Address the user as sir. Keep spoken answers concise and natural."
+  }
+];
 
+let jarvisBusy = false;
+
+async function askJarvis(question, output) {
+  if (jarvisBusy) return;
+  jarvisBusy = true;
+  speechSynthesis.cancel();
+
+  jarvisMemory.push({
+    role: "user",
+    content: question
+  });
+
+  output.textContent = "Thinking...";
+
+  let answer = "";
+  let pending = "";
+  let speechQueue = Promise.resolve();
+
+  function speakPart(part) {
+    speechQueue = speechQueue.then(() => new Promise(resolve => {
+      const utterance = new SpeechSynthesisUtterance(part);
+      utterance.lang = "en-GB";
+      utterance.rate = 1;
+
+      const voice = speechSynthesis.getVoices()
+        .find(v => v.lang === "en-GB");
+
+      if (voice) utterance.voice = voice;
+
+      utterance.onstart = () => {
+        if (output.textContent === "Thinking...") {
+          output.textContent = "";
+        }
+        output.textContent += part + " ";
+      };
+
+      utterance.onend = resolve;
+      utterance.onerror = () => {
+        if (output.textContent === "Thinking...") {
+          output.textContent = "";
+        }
+        resolve();
+      };
+
+      speechSynthesis.speak(utterance);
+    }));
+  }
+
+  try {
+    const response = await fetch(
+      "http://localhost:11434/api/chat",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: "llama3.2:1b",
+          messages: jarvisMemory,
+          stream: true,
+          options: {
+            num_ctx: 2048,
+            num_predict: 180
+          }
+        })
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error("Connection failed");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+
+      buffer += decoder.decode(value, {
+        stream: !done
+      });
+
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+
+      if (done && buffer.trim()) {
+        lines.push(buffer);
+      }
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+
+        const data = JSON.parse(line);
+        if (data.error) throw new Error(data.error);
+
+        const token = data.message?.content || "";
+
+        answer += token;
+        pending += token;
+
+        if (/[.!?]\s*$/.test(pending)) {
+          speakPart(pending.trim());
+          pending = "";
+        }
+      }
+
+      if (done) break;
+    }
+
+    if (pending.trim()) {
+      speakPart(pending.trim());
+    }
+
+    jarvisMemory.push({
+      role: "assistant",
+      content: answer
+    });
+
+    await speechQueue;
+    output.textContent = answer;
+
+  } catch (error) {
+    jarvisMemory.pop();
+    output.textContent =
+      "Sir, I cannot connect to Ollama. Please check that it is running and allow local network access if requested.";
+  } finally {
+    jarvisBusy = false;
+  }
+}
+</script>
 </body>
 </html>
