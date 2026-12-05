@@ -529,7 +529,7 @@ window.addEventListener("pagehide", stopCamera);
 const jarvisMemory = [
   {
     role: "system",
-    content: "You are JARVIS, a helpful British AI assistant. Address the user as sir. Keep spoken answers concise and natural."
+   content: "You are JARVIS, a British AI assistant. Address the user as sir. Answer directly using short, natural sentences. Avoid unnecessary introductions."
   }
 ];
 
@@ -592,7 +592,7 @@ async function askJarvis(question, output) {
         body: JSON.stringify({
           model: "llama3.2:1b",
           messages: jarvisMemory,
-          stream: true,
+       stream: true, keep_alive: -1,
           options: {
             num_ctx: 2048,
             num_predict: 180
@@ -634,7 +634,7 @@ async function askJarvis(question, output) {
         answer += token;
         pending += token;
 
-        if (/[.!?]\s*$/.test(pending)) {
+       if (/[.!?,;:]\s*$/.test(pending) || (pending.length >= 18 && /\s$/.test(pending))) {
           speakPart(pending.trim());
           pending = "";
         }
