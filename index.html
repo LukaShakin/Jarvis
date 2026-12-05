@@ -459,16 +459,9 @@ function processCommand(text) {
         );
     }
 
-    else if (input.includes("hello")) {
-        speak("Hello, sir. How may I assist you?");
-    }
-
-    else {
-        speak(
-            "My full artificial intelligence system " +
-            "has not been connected yet, sir."
-        );
-    }
+   else {
+    askJarvis(original, response);
+}
 }
 
 command.addEventListener("keydown", event => {
