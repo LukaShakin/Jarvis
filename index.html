@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -62,9 +61,7 @@ body {
     width: 130px;
     height: 130px;
     border-radius: 50%;
-    background: radial-gradient(
-        circle, #126080, #03121c
-    );
+    background: radial-gradient(circle, #126080, #03121c);
     border: 2px solid #60eaff;
     box-shadow: 0 0 45px #00c8ff55;
     display: grid;
@@ -148,6 +145,13 @@ video {
     animation: pulse 0.5s infinite;
 }
 
+.speaking .center {
+    animation: pulse 0.8s infinite;
+}
+
+.thinking .ring2 {
+    animation-duration: 2s;
+}
 </style>
 </head>
 
@@ -155,7 +159,8 @@ video {
 
 <div class="core" id="core"
      role="button" tabindex="0"
-     aria-label="Activate Jarvis microphone">
+     aria-label="Toggle Jarvis microphone">
+
     <div class="ring ring1"></div>
     <div class="ring ring2"></div>
     <div class="ring ring3"></div>
@@ -164,11 +169,9 @@ video {
 
 <h1>J.A.R.V.I.S.</h1>
 
-<div id="status">SYSTEM ONLINE</div>
+<div id="status">CLICK TO ENABLE MICROPHONE</div>
 
-<div id="response">
-    At your service, sir.
-</div>
+<div id="response">At your service, Luka.</div>
 
 <input id="command"
        placeholder="Speak or type a command..."
@@ -184,32 +187,229 @@ const response = document.getElementById("response");
 const command = document.getElementById("command");
 const panel = document.getElementById("panel");
 
+const SpeechRecognition =
+    window.SpeechRecognition ||
+    window.webkitSpeechRecognition;
+
+let recognition = null;
+let recognitionRunning = false;
+let listeningEnabled = false;
+let awaitingCommand = false;
+let commandDeadline = 0;
+let restartTimer = null;
+
+let jarvisBusy = false;
+let jarvisSpeaking = false;
 let cameraStream = null;
 
-function speak(message) {
-    response.textContent = message;
+const systemPrompt = {
+    role: "system",
+    content: `You are JARVIS, Luka's personal AI assistant.
 
-    if (!window.speechSynthesis) return;
+    Always spell the user's name Luka.
+    Be calm, intelligent, helpful and natural.
+    Answer in one to three short sentences.
+    Answer the actual question directly.
+    Never invent facts, research or completed tasks.
+    Never invent information about the house.
+    Never claim to control unavailable devices.
+    Do not give random or unnecessary information.
+    Offer useful suggestions when relevant.
+    Admit when you do not know something.
+    Use natural British English.
+    Do not repeat Luka's name unnecessarily.`
+};
 
-    speechSynthesis.cancel();
+let jarvisMemory = [systemPrompt];
 
-    const voice = new SpeechSynthesisUtterance(message);
+function loadData(key, fallback) {
+    try {
+        return JSON.parse(
+            localStorage.getItem(key)
+        ) ?? fallback;
+    } catch {
+        return fallback;
+    }
+}
 
-    voice.lang = "en-GB";
-    voice.rate = 0.95;
-    voice.pitch = 0.85;
+function storeData(key, value) {
+    try {
+        localStorage.setItem(
+            key, JSON.stringify(value)
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
 
-    const voices = speechSynthesis.getVoices();
+const savedMemory = loadData("jarvisMemory", []);
 
-    const britishVoice = voices.find(
-        v => v.lang === "en-GB"
+if (Array.isArray(savedMemory)) {
+    jarvisMemory = [
+        systemPrompt,
+        ...savedMemory.filter(m =>
+            m &&
+            typeof m.content === "string" &&
+            (m.role === "user" ||
+             m.role === "assistant")
+        ).slice(-12)
+    ];
+}
+
+let goals = loadData("jarvisGoals", []);
+
+if (!Array.isArray(goals)) goals = [];
+
+goals = goals.filter(g =>
+    typeof g === "string"
+);
+
+function saveMemory() {
+    jarvisMemory = [
+        systemPrompt,
+        ...jarvisMemory.slice(1).slice(-12)
+    ];
+
+    storeData(
+        "jarvisMemory",
+        jarvisMemory.slice(1)
+    );
+}
+
+function updateStatus() {
+    core.classList.remove(
+        "listening", "speaking", "thinking"
     );
 
-    if (britishVoice) {
-        voice.voice = britishVoice;
-    }
+    if (jarvisSpeaking) {
+        status.textContent = "SPEAKING";
+        core.classList.add("speaking");
+    } else if (jarvisBusy) {
+        status.textContent = "THINKING";
+        core.classList.add("thinking");
+    } else if (listeningEnabled) {
+        if (awaitingCommand &&
+            Date.now() < commandDeadline) {
 
-    speechSynthesis.speak(voice);
+            status.textContent = "LISTENING";
+            core.classList.add("listening");
+        } else {
+            status.textContent = "AWAITING JARVIS";
+        }
+    } else {
+        status.textContent = "MICROPHONE OFF";
+    }
+}
+
+function pauseRecognition() {
+    clearTimeout(restartTimer);
+
+    if (recognition && recognitionRunning) {
+        try {
+            recognition.abort();
+        } catch {}
+    }
+}
+
+function resumeRecognition() {
+    clearTimeout(restartTimer);
+
+    if (!listeningEnabled ||
+        jarvisBusy ||
+        jarvisSpeaking ||
+        recognitionRunning) return;
+
+    restartTimer = setTimeout(() => {
+        if (!listeningEnabled ||
+            jarvisBusy ||
+            jarvisSpeaking ||
+            recognitionRunning) return;
+
+        try {
+            recognitionRunning = true;
+            recognition.start();
+        } catch {
+            recognitionRunning = false;
+            status.textContent = "MICROPHONE UNAVAILABLE";
+        }
+    }, 400);
+}
+
+function speakPart(message, append = false) {
+    return new Promise(resolve => {
+
+        const displayText = () => {
+            if (!append ||
+                response.textContent === "Thinking...") {
+                response.textContent = message;
+            } else {
+                response.textContent += " " + message;
+            }
+        };
+
+        if (!window.speechSynthesis) {
+            displayText();
+            resolve();
+            return;
+        }
+
+        jarvisSpeaking = true;
+        pauseRecognition();
+        updateStatus();
+
+        const utterance =
+            new SpeechSynthesisUtterance(message);
+
+        utterance.lang = "en-GB";
+        utterance.rate = 1;
+        utterance.pitch = 0.85;
+
+        const britishVoice =
+            speechSynthesis.getVoices().find(
+                voice => voice.lang === "en-GB"
+            );
+
+        if (britishVoice) {
+            utterance.voice = britishVoice;
+        }
+
+        let displayed = false;
+        let finished = false;
+
+        utterance.onstart = () => {
+            displayed = true;
+            displayText();
+        };
+
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+
+            if (!displayed) displayText();
+
+            jarvisSpeaking = false;
+            updateStatus();
+            resolve();
+
+            if (!jarvisBusy) {
+                resumeRecognition();
+            }
+        };
+
+        utterance.onend = finish;
+        utterance.onerror = finish;
+
+        try {
+            speechSynthesis.speak(utterance);
+        } catch {
+            finish();
+        }
+    });
+}
+
+async function speak(message) {
+    await speakPart(message);
 }
 
 function stopCamera() {
@@ -217,6 +417,7 @@ function stopCamera() {
         cameraStream.getTracks().forEach(
             track => track.stop()
         );
+
         cameraStream = null;
     }
 }
@@ -237,18 +438,18 @@ function addButton(label, action) {
 
 function addLink(label, url) {
     const link = document.createElement("a");
+
     link.className = "link";
     link.textContent = label;
     link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+
     panel.appendChild(link);
 }
 
 function searchModels(query) {
     closePanel();
-
-    speak("Opening MakerWorld search for " + query + ", sir.");
 
     panel.style.display = "block";
 
@@ -257,7 +458,10 @@ function searchModels(query) {
     panel.appendChild(heading);
 
     const description = document.createElement("p");
-    description.textContent = query + " — Bambu Lab A1 mini";
+
+    description.textContent =
+        query + " — Bambu Lab A1 mini";
+
     panel.appendChild(description);
 
     addLink(
@@ -267,6 +471,8 @@ function searchModels(query) {
     );
 
     addButton("Close", closePanel);
+
+    speak("Opening MakerWorld search for " + query + ".");
 }
 
 async function activateScanner() {
@@ -299,10 +505,14 @@ async function activateScanner() {
         const selector = document.createElement("select");
 
         cameras.forEach((camera, index) => {
-            const option = document.createElement("option");
+            const option =
+                document.createElement("option");
+
             option.value = camera.deviceId;
+
             option.textContent =
                 camera.label || "Camera " + (index + 1);
+
             selector.appendChild(option);
         });
 
@@ -315,14 +525,11 @@ async function activateScanner() {
         video.muted = true;
 
         panel.appendChild(video);
-
         video.srcObject = cameraStream;
 
-        const currentDevice =
+        selector.value =
             cameraStream.getVideoTracks()[0]
                 .getSettings().deviceId;
-
-        selector.value = currentDevice;
 
         selector.onchange = async () => {
             stopCamera();
@@ -340,8 +547,8 @@ async function activateScanner() {
 
                 video.srcObject = cameraStream;
 
-            } catch (error) {
-                speak("Unable to switch cameras, sir.");
+            } catch {
+                speak("Unable to switch cameras.");
             }
         };
 
@@ -374,7 +581,7 @@ async function activateScanner() {
                 );
             });
 
-            speak("Object image captured, sir.");
+            speak("Object image captured.");
         });
 
         addButton("Deactivate scanner", () => {
@@ -384,22 +591,287 @@ async function activateScanner() {
 
         speak("Camera activated. Select your scanning camera.");
 
-    } catch (error) {
+    } catch {
         closePanel();
         speak("Camera unavailable. Please check permissions.");
     }
 }
 
+async function askJarvis(question) {
+    if (jarvisBusy || jarvisSpeaking) return;
+
+    jarvisBusy = true;
+    pauseRecognition();
+    updateStatus();
+
+    jarvisMemory.push({
+        role: "user",
+        content: question
+    });
+
+    response.textContent = "Thinking...";
+
+    let answer = "";
+    let pending = "";
+    let speechQueue = Promise.resolve();
+
+    function queueSpeech(part) {
+        if (!part.trim()) return;
+
+        speechQueue = speechQueue.then(
+            () => speakPart(part.trim(), true)
+        );
+    }
+
+    try {
+        const messages = [
+            {
+                role: "system",
+                content: systemPrompt.content +
+                    "\nLuka's saved goals: " +
+                    JSON.stringify(goals.slice(-10))
+            },
+            ...jarvisMemory.slice(1).slice(-12)
+        ];
+
+        const result = await fetch(
+            "http://localhost:11434/api/chat",
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    model: "llama3.2:1b",
+                    messages: messages,
+                    stream: true,
+                    keep_alive: -1,
+                    options: {
+                        num_ctx: 2048,
+                        num_predict: 120,
+                        temperature: 0.2
+                    }
+                })
+            }
+        );
+
+        if (!result.ok) {
+            throw new Error("Ollama connection failed");
+        }
+
+        const reader = result.body.getReader();
+        const decoder = new TextDecoder();
+
+        let buffer = "";
+
+        while (true) {
+            const { done, value } = await reader.read();
+
+            buffer += decoder.decode(value, {
+                stream: !done
+            });
+
+            const lines = buffer.split("\n");
+            buffer = lines.pop();
+
+            if (done && buffer.trim()) {
+                lines.push(buffer);
+            }
+
+            for (const line of lines) {
+                if (!line.trim()) continue;
+
+                const data = JSON.parse(line);
+
+                if (data.error) {
+                    throw new Error(data.error);
+                }
+
+                const token =
+                    data.message?.content || "";
+
+                answer += token;
+                pending += token;
+
+                if (
+                    /[.!?,;:]\s*$/.test(pending) ||
+                    (pending.length >= 30 &&
+                     /\s$/.test(pending))
+                ) {
+                    queueSpeech(pending);
+                    pending = "";
+                }
+            }
+
+            if (done) break;
+        }
+
+        if (pending.trim()) {
+            queueSpeech(pending);
+        }
+
+        if (!answer.trim()) {
+            throw new Error("Empty response");
+        }
+
+        await speechQueue;
+
+        response.textContent = answer;
+
+        jarvisMemory.push({
+            role: "assistant",
+            content: answer
+        });
+
+        saveMemory();
+
+    } catch (error) {
+        await speechQueue;
+
+        jarvisMemory.pop();
+
+        response.textContent =
+            "Luka, I could not complete the response. " +
+            "Please check that Ollama is running.";
+
+        console.error(error);
+
+    } finally {
+        jarvisBusy = false;
+        updateStatus();
+        resumeRecognition();
+    }
+}
+
+let briefingRequested = false;
+
+async function morningBriefing() {
+    if (goals.length === 0) {
+        await speak(
+            "Good morning, Luka. What shall we work on today?"
+        );
+        return;
+    }
+
+    briefingRequested = true;
+    awaitingCommand = true;
+    commandDeadline = Date.now() + 15000;
+
+    await speak(
+        "Good morning, Luka. I remember your projects. " +
+        "Would you like two or three ideas for today?"
+    );
+
+    commandDeadline = Date.now() + 15000;
+    updateStatus();
+}
+
 function processCommand(text) {
+    if (jarvisBusy || jarvisSpeaking) return;
+
     const original = text.trim();
 
-    const input = original
-        .toLowerCase()
-        .replace(/^(hey\s+)?jarvis[,\s]*/, "")
+    const clean = original
+        .replace(/^(hey\s+)?jarvis\b[,\s.!?]*/i, "")
+        .replace(/[,\s]+\bjarvis\b[.!?]*$/i, "")
         .trim();
 
+    const input = clean.toLowerCase();
+
     if (!input) {
-        speak("Yes, sir?");
+        speak("Yes, Luka?");
+        return;
+    }
+
+    if (briefingRequested) {
+        briefingRequested = false;
+
+        if (/^(yes|sure|okay|ok|tell me|go ahead|please)\b/i
+            .test(input)) {
+
+            askJarvis(
+                "Suggest two or three short, practical ideas " +
+                "for my saved projects. These are suggestions, " +
+                "not overnight research results."
+            );
+
+            return;
+        }
+    }
+
+    const goalMatch = clean.match(
+        /^(remember that|remember my goal is|my goal is|add goal|remember)\s+(.+)/i
+    );
+
+    if (goalMatch) {
+        const goal = goalMatch[2].trim();
+
+        goals.push(goal);
+
+        const saved = storeData("jarvisGoals", goals);
+
+        speak(saved
+            ? "Understood, Luka. I have saved that."
+            : "I will remember that for this session, but storage is unavailable.");
+
+        return;
+    }
+
+    if (/^(what are my goals|show my goals|list my goals)[?.!]*$/
+        .test(input)) {
+
+        if (!goals.length) {
+            speak("You have not saved any goals yet.");
+        } else {
+            speak(
+                "Your saved goals are: " +
+                goals.join(". ")
+            );
+        }
+
+        return;
+    }
+
+    if (/^(clear goals|forget my goals)[.!?]*$/
+        .test(input)) {
+
+        goals = [];
+        const saved = storeData("jarvisGoals", goals);
+
+        speak(saved
+            ? "Your saved goals have been cleared."
+            : "Goals cleared for this session, but storage is unavailable.");
+
+        return;
+    }
+
+    if (/^(hello|hi|hey)[.!?]*$/.test(input)) {
+        speak("Hello, Luka. How can I help?");
+        return;
+    }
+
+    if (/^good morning[.!?]*$/.test(input)) {
+        morningBriefing();
+        return;
+    }
+
+    if (/^good evening[.!?]*$/.test(input)) {
+        speak("Good evening, Luka. How can I help?");
+        return;
+    }
+
+    if (/^how are you( today)?[.!?]*$/.test(input)) {
+        speak("I'm ready to help, Luka.");
+        return;
+    }
+
+    if (
+        input === "forget conversation" ||
+        input === "clear memory"
+    ) {
+        jarvisMemory = [systemPrompt];
+        saveMemory();
+        speak("Conversation memory cleared.");
         return;
     }
 
@@ -409,7 +881,7 @@ function processCommand(text) {
         input.includes("close scanner")
     ) {
         closePanel();
-        speak("Scanner deactivated, sir.");
+        speak("Scanner deactivated.");
     }
 
     else if (
@@ -421,8 +893,8 @@ function processCommand(text) {
     }
 
     else if (
-        input.includes("model") ||
-        input.includes("makerworld")
+        input.includes("makerworld") ||
+        /^(find|search|show).*models?\b/.test(input)
     ) {
         let query = input
             .replace(/^(find|show|give|search)\s*/i, "")
@@ -435,233 +907,192 @@ function processCommand(text) {
         searchModels(query || "A1 mini");
     }
 
-    else if (input.includes("bambu studio")) {
+    else if (
+        /^(open|launch|show) bambu studio/.test(input)
+    ) {
         closePanel();
+
         panel.style.display = "block";
 
         addLink(
-            "Open Bambu Studio information",
+            "Bambu Studio information",
             "https://bambulab.com/en/download/studio"
         );
 
         addButton("Close", closePanel);
 
-        speak("Bambu Studio information is ready, sir.");
+        speak("Bambu Studio information is ready.");
     }
 
-    else if (input.includes("time")) {
+    else if (
+        /^(what('s| is) the time|tell me the time|current time|time)[?.!]*$/
+            .test(input)
+    ) {
         speak(
             "The current time is " +
             new Date().toLocaleTimeString(
                 "en-GB",
-                {hour: "2-digit", minute: "2-digit"}
+                { hour: "2-digit", minute: "2-digit" }
             )
         );
     }
 
-   else {
-    askJarvis(original, response);
+    else {
+        askJarvis(clean);
+    }
 }
+
+function startListening() {
+    if (listeningEnabled) return;
+
+    if (!SpeechRecognition) {
+        speak("Voice recognition is unavailable in this browser.");
+        return;
+    }
+
+    listeningEnabled = true;
+
+    recognition = new SpeechRecognition();
+
+    recognition.lang = "en-GB";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+
+    recognition.onstart = () => {
+        recognitionRunning = true;
+        updateStatus();
+    };
+
+    recognition.onresult = event => {
+        if (!listeningEnabled ||
+            jarvisBusy ||
+            jarvisSpeaking) return;
+
+        for (let i = event.resultIndex;
+             i < event.results.length; i++) {
+
+            if (!event.results[i].isFinal) continue;
+
+            const text =
+                event.results[i][0].transcript.trim();
+
+            if (/\bjarvis\b/i.test(text)) {
+
+                const question = text
+                    .replace(/\bjarvis\b[,\s.!?]*/i, " ")
+                    .replace(/^\s*hey\s*$/i, "")
+                    .trim();
+
+                if (question) {
+                    awaitingCommand = false;
+                    processCommand(question);
+                } else {
+                    awaitingCommand = true;
+                    commandDeadline = Date.now() + 15000;
+
+                    speak("Yes, Luka?").then(() => {
+                        commandDeadline = Date.now() + 15000;
+                        updateStatus();
+                    });
+                }
+
+                break;
+            }
+
+            if (
+                awaitingCommand &&
+                Date.now() < commandDeadline
+            ) {
+                awaitingCommand = false;
+                processCommand(text);
+                break;
+            }
+        }
+    };
+
+    recognition.onerror = event => {
+        if (
+            event.error === "not-allowed" ||
+            event.error === "service-not-allowed" ||
+            event.error === "audio-capture"
+        ) {
+            listeningEnabled = false;
+            status.textContent = "MICROPHONE BLOCKED";
+        }
+    };
+
+    recognition.onend = () => {
+        recognitionRunning = false;
+
+        if (listeningEnabled) {
+            updateStatus();
+            resumeRecognition();
+        }
+    };
+
+    try {
+        recognitionRunning = true;
+        recognition.start();
+    } catch {
+        recognitionRunning = false;
+        listeningEnabled = false;
+        status.textContent = "MICROPHONE UNAVAILABLE";
+    }
 }
+
+function toggleMicrophone() {
+    if (listeningEnabled) {
+        listeningEnabled = false;
+        awaitingCommand = false;
+        briefingRequested = false;
+        pauseRecognition();
+        updateStatus();
+    } else {
+        startListening();
+    }
+}
+
+core.addEventListener("click", toggleMicrophone);
+
+core.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggleMicrophone();
+    }
+});
 
 command.addEventListener("keydown", event => {
     if (event.key === "Enter") {
+        if (jarvisBusy || jarvisSpeaking) return;
+
         processCommand(command.value);
         command.value = "";
     }
 });
 
-const SpeechRecognition =
-    window.SpeechRecognition ||
-    window.webkitSpeechRecognition;
-
-function startListening() {
-    if (!SpeechRecognition) {
-        speak("Voice recognition is unavailable in this browser. Please type your command.");
-        return;
+setInterval(() => {
+    if (
+        awaitingCommand &&
+        Date.now() > commandDeadline &&
+        !jarvisSpeaking
+    ) {
+        awaitingCommand = false;
+        briefingRequested = false;
+        updateStatus();
     }
+}, 1000);
 
-    const recognition = new SpeechRecognition();
+window.addEventListener("pagehide", () => {
+    listeningEnabled = false;
+    pauseRecognition();
+    stopCamera();
 
-    recognition.lang = "en-GB";
-    recognition.continuous = false;
-    recognition.interimResults = false;
-
-    recognition.onstart = () => {
-        status.textContent = "LISTENING";
-        core.classList.add("listening");
-    };
-
-    recognition.onresult = event => {
-        const text = event.results[0][0].transcript;
-        processCommand(text);
-    };
-
-    recognition.onerror = () => {
-        status.textContent = "MICROPHONE ERROR";
-    };
-
-    recognition.onend = () => {
-        status.textContent = "SYSTEM ONLINE";
-        core.classList.remove("listening");
-    };
-
-    try {
-        recognition.start();
-    } catch (error) {
-        speak("Unable to activate microphone.");
-    }
-}
-
-core.addEventListener("click", startListening);
-
-core.addEventListener("keydown", event => {
-    if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        startListening();
+    if (window.speechSynthesis) {
+        speechSynthesis.cancel();
     }
 });
 
-window.addEventListener("pagehide", stopCamera);
-
 </script>
-<script>
-const jarvisMemory = [
-  {
-    role: "system",
-  content: "You are JARVIS, Luka's personal AI assistant. Be calm, intelligent, concise and natural. Call the user Luka . Usually answer in one to three short sentences. Respond directly to what Luka says. Never invent information, system statuses, research results or completed tasks. Do not mention the house or connected devices unless asked. Remember the user's goals from the conversation. Offer useful suggestions only when relevant. If you do not know something, admit it."
-];
 
-let jarvisBusy = false;
-
-async function askJarvis(question, output) {
-  if (jarvisBusy) return;
-  jarvisBusy = true;
-  speechSynthesis.cancel();
-
-  jarvisMemory.push({
-    role: "user",
-    content: question
-  });
-
-  output.textContent = "Thinking...";
-
-  let answer = "";
-  let pending = "";
-  let speechQueue = Promise.resolve();
-
-  function speakPart(part) {
-    speechQueue = speechQueue.then(() => new Promise(resolve => {
-      const utterance = new SpeechSynthesisUtterance(part);
-      utterance.lang = "en-GB";
-      utterance.rate = 1;
-
-      const voice = speechSynthesis.getVoices()
-        .find(v => v.lang === "en-GB");
-
-      if (voice) utterance.voice = voice;
-
-      utterance.onstart = () => {
-        if (output.textContent === "Thinking...") {
-          output.textContent = "";
-        }
-        output.textContent += part + " ";
-      };
-
-      utterance.onend = resolve;
-      utterance.onerror = () => {
-        if (output.textContent === "Thinking...") {
-          output.textContent = "";
-        }
-        resolve();
-      };
-
-      speechSynthesis.speak(utterance);
-    }));
-  }
-
-  try {
-    const response = await fetch(
-      "http://localhost:11434/api/chat",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: "llama3.2:1b",
-          messages: jarvisMemory,
-       stream: true, keep_alive: -1,
-          options: {
-            num_ctx: 2048,
-            num_predict: 180
-          }
-        })
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error("Connection failed");
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-
-      buffer += decoder.decode(value, {
-        stream: !done
-      });
-
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-
-      if (done && buffer.trim()) {
-        lines.push(buffer);
-      }
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-
-        const data = JSON.parse(line);
-        if (data.error) throw new Error(data.error);
-
-        const token = data.message?.content || "";
-
-        answer += token;
-        pending += token;
-
-       if (/[.!?,;:]\s*$/.test(pending) || (pending.length >= 18 && /\s$/.test(pending))) {
-          speakPart(pending.trim());
-          pending = "";
-        }
-      }
-
-      if (done) break;
-    }
-
-    if (pending.trim()) {
-      speakPart(pending.trim());
-    }
-
-    jarvisMemory.push({
-      role: "assistant",
-      content: answer
-    });
-
-    await speechQueue;
-    output.textContent = answer;
-
-  } catch (error) {
-    jarvisMemory.pop();
-    output.textContent =
-      "Sir, I cannot connect to Ollama. Please check that it is running and allow local network access if requested.";
-  } finally {
-    jarvisBusy = false;
-  }
-}
-</script>
 </body>
 </html>
