@@ -1,0 +1,537 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>J.A.R.V.I.S.</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #020609;
+    color: #80eaff;
+    font-family: Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+.core {
+    position: relative;
+    width: 240px;
+    height: 240px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+}
+
+.ring {
+    position: absolute;
+    border-radius: 50%;
+    border: 2px solid #00c8ff;
+    box-shadow: 0 0 20px #00c8ff33;
+}
+
+.ring1 {
+    inset: 0;
+    border-style: dashed;
+    animation: rotate 20s linear infinite;
+}
+
+.ring2 {
+    inset: 18px;
+    border-top-color: transparent;
+    border-bottom-color: transparent;
+    animation: rotate 7s linear infinite reverse;
+}
+
+.ring3 {
+    inset: 36px;
+    border-style: dotted;
+    animation: rotate 14s linear infinite;
+}
+
+.center {
+    width: 130px;
+    height: 130px;
+    border-radius: 50%;
+    background: radial-gradient(
+        circle, #126080, #03121c
+    );
+    border: 2px solid #60eaff;
+    box-shadow: 0 0 45px #00c8ff55;
+    display: grid;
+    place-items: center;
+    font-size: 21px;
+    letter-spacing: 3px;
+    animation: pulse 3s infinite;
+}
+
+@keyframes rotate {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes pulse {
+    50% {
+        box-shadow: 0 0 70px #00c8ff88;
+    }
+}
+
+h1 {
+    font-weight: 300;
+    letter-spacing: 12px;
+    margin-top: 35px;
+}
+
+#status {
+    color: #6b9cae;
+    font-size: 12px;
+    letter-spacing: 3px;
+}
+
+#response {
+    text-align: center;
+    max-width: 650px;
+    padding: 20px;
+    line-height: 1.6;
+}
+
+#command {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid #19475a;
+    color: #80eaff;
+    padding: 12px;
+    width: min(360px, 85vw);
+    outline: none;
+    text-align: center;
+    font-size: 15px;
+}
+
+#panel {
+    display: none;
+    width: min(700px, 90vw);
+    margin: 20px;
+    padding: 20px;
+    border: 1px solid #19475a;
+    border-radius: 12px;
+    background: #06121b;
+    text-align: center;
+}
+
+button, select, .link {
+    background: #092431;
+    color: #80eaff;
+    border: 1px solid #227b99;
+    padding: 12px 20px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin: 8px;
+    text-decoration: none;
+    display: inline-block;
+}
+
+video {
+    width: 100%;
+    border-radius: 8px;
+    margin-top: 15px;
+}
+
+.listening .center {
+    animation: pulse 0.5s infinite;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="core" id="core"
+     role="button" tabindex="0"
+     aria-label="Activate Jarvis microphone">
+    <div class="ring ring1"></div>
+    <div class="ring ring2"></div>
+    <div class="ring ring3"></div>
+    <div class="center">JARVIS</div>
+</div>
+
+<h1>J.A.R.V.I.S.</h1>
+
+<div id="status">SYSTEM ONLINE</div>
+
+<div id="response">
+    At your service, sir.
+</div>
+
+<input id="command"
+       placeholder="Speak or type a command..."
+       autocomplete="off">
+
+<div id="panel"></div>
+
+<script>
+
+const core = document.getElementById("core");
+const status = document.getElementById("status");
+const response = document.getElementById("response");
+const command = document.getElementById("command");
+const panel = document.getElementById("panel");
+
+let cameraStream = null;
+
+function speak(message) {
+    response.textContent = message;
+
+    if (!window.speechSynthesis) return;
+
+    speechSynthesis.cancel();
+
+    const voice = new SpeechSynthesisUtterance(message);
+
+    voice.lang = "en-GB";
+    voice.rate = 0.95;
+    voice.pitch = 0.85;
+
+    const voices = speechSynthesis.getVoices();
+
+    const britishVoice = voices.find(
+        v => v.lang === "en-GB"
+    );
+
+    if (britishVoice) {
+        voice.voice = britishVoice;
+    }
+
+    speechSynthesis.speak(voice);
+}
+
+function stopCamera() {
+    if (cameraStream) {
+        cameraStream.getTracks().forEach(
+            track => track.stop()
+        );
+        cameraStream = null;
+    }
+}
+
+function closePanel() {
+    stopCamera();
+    panel.style.display = "none";
+    panel.replaceChildren();
+}
+
+function addButton(label, action) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.onclick = action;
+    panel.appendChild(button);
+    return button;
+}
+
+function addLink(label, url) {
+    const link = document.createElement("a");
+    link.className = "link";
+    link.textContent = label;
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    panel.appendChild(link);
+}
+
+function searchModels(query) {
+    closePanel();
+
+    speak("Opening MakerWorld search for " + query + ", sir.");
+
+    panel.style.display = "block";
+
+    const heading = document.createElement("h2");
+    heading.textContent = "MODEL SEARCH";
+    panel.appendChild(heading);
+
+    const description = document.createElement("p");
+    description.textContent = query + " — Bambu Lab A1 mini";
+    panel.appendChild(description);
+
+    addLink(
+        "View MakerWorld results",
+        "https://makerworld.com/en/search/models?keyword="
+        + encodeURIComponent(query)
+    );
+
+    addButton("Close", closePanel);
+}
+
+async function activateScanner() {
+    closePanel();
+
+    panel.style.display = "block";
+
+    const heading = document.createElement("h2");
+    heading.textContent = "SCANNER ACTIVE";
+    panel.appendChild(heading);
+
+    try {
+        if (!navigator.mediaDevices) {
+            throw new Error("Camera unavailable");
+        }
+
+        cameraStream =
+            await navigator.mediaDevices.getUserMedia({
+                video: true,
+                audio: false
+            });
+
+        const devices =
+            await navigator.mediaDevices.enumerateDevices();
+
+        const cameras = devices.filter(
+            device => device.kind === "videoinput"
+        );
+
+        const selector = document.createElement("select");
+
+        cameras.forEach((camera, index) => {
+            const option = document.createElement("option");
+            option.value = camera.deviceId;
+            option.textContent =
+                camera.label || "Camera " + (index + 1);
+            selector.appendChild(option);
+        });
+
+        panel.appendChild(selector);
+
+        const video = document.createElement("video");
+
+        video.autoplay = true;
+        video.playsInline = true;
+        video.muted = true;
+
+        panel.appendChild(video);
+
+        video.srcObject = cameraStream;
+
+        const currentDevice =
+            cameraStream.getVideoTracks()[0]
+                .getSettings().deviceId;
+
+        selector.value = currentDevice;
+
+        selector.onchange = async () => {
+            stopCamera();
+
+            try {
+                cameraStream =
+                    await navigator.mediaDevices.getUserMedia({
+                        video: {
+                            deviceId: {
+                                exact: selector.value
+                            }
+                        },
+                        audio: false
+                    });
+
+                video.srcObject = cameraStream;
+
+            } catch (error) {
+                speak("Unable to switch cameras, sir.");
+            }
+        };
+
+        addButton("Capture object", () => {
+            if (!video.videoWidth) return;
+
+            const canvas =
+                document.createElement("canvas");
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+
+            canvas.getContext("2d").drawImage(
+                video, 0, 0
+            );
+
+            canvas.toBlob(blob => {
+                if (!blob) return;
+
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+
+                link.href = url;
+                link.download = "jarvis-scan.png";
+                link.click();
+
+                setTimeout(
+                    () => URL.revokeObjectURL(url),
+                    1000
+                );
+            });
+
+            speak("Object image captured, sir.");
+        });
+
+        addButton("Deactivate scanner", () => {
+            closePanel();
+            speak("Scanner deactivated.");
+        });
+
+        speak("Camera activated. Select your scanning camera.");
+
+    } catch (error) {
+        closePanel();
+        speak("Camera unavailable. Please check permissions.");
+    }
+}
+
+function processCommand(text) {
+    const original = text.trim();
+
+    const input = original
+        .toLowerCase()
+        .replace(/^(hey\s+)?jarvis[,\s]*/, "")
+        .trim();
+
+    if (!input) {
+        speak("Yes, sir?");
+        return;
+    }
+
+    if (
+        input.includes("deactivate scanner") ||
+        input.includes("stop scanner") ||
+        input.includes("close scanner")
+    ) {
+        closePanel();
+        speak("Scanner deactivated, sir.");
+    }
+
+    else if (
+        input.includes("activate scanner") ||
+        input.includes("scan object") ||
+        input.includes("open camera")
+    ) {
+        activateScanner();
+    }
+
+    else if (
+        input.includes("model") ||
+        input.includes("makerworld")
+    ) {
+        let query = input
+            .replace(/^(find|show|give|search)\s*/i, "")
+            .replace(/^(me\s*)?(some\s*)?/i, "")
+            .replace(/^models?\s*(for|of)?\s*/i, "")
+            .replace(/for (my |the )?a1 mini/gi, "")
+            .replace(/on makerworld/gi, "")
+            .trim();
+
+        searchModels(query || "A1 mini");
+    }
+
+    else if (input.includes("bambu studio")) {
+        closePanel();
+        panel.style.display = "block";
+
+        addLink(
+            "Open Bambu Studio information",
+            "https://bambulab.com/en/download/studio"
+        );
+
+        addButton("Close", closePanel);
+
+        speak("Bambu Studio information is ready, sir.");
+    }
+
+    else if (input.includes("time")) {
+        speak(
+            "The current time is " +
+            new Date().toLocaleTimeString(
+                "en-GB",
+                {hour: "2-digit", minute: "2-digit"}
+            )
+        );
+    }
+
+    else if (input.includes("hello")) {
+        speak("Hello, sir. How may I assist you?");
+    }
+
+    else {
+        speak(
+            "My full artificial intelligence system " +
+            "has not been connected yet, sir."
+        );
+    }
+}
+
+command.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+        processCommand(command.value);
+        command.value = "";
+    }
+});
+
+const SpeechRecognition =
+    window.SpeechRecognition ||
+    window.webkitSpeechRecognition;
+
+function startListening() {
+    if (!SpeechRecognition) {
+        speak("Voice recognition is unavailable in this browser. Please type your command.");
+        return;
+    }
+
+    const recognition = new SpeechRecognition();
+
+    recognition.lang = "en-GB";
+    recognition.continuous = false;
+    recognition.interimResults = false;
+
+    recognition.onstart = () => {
+        status.textContent = "LISTENING";
+        core.classList.add("listening");
+    };
+
+    recognition.onresult = event => {
+        const text = event.results[0][0].transcript;
+        processCommand(text);
+    };
+
+    recognition.onerror = () => {
+        status.textContent = "MICROPHONE ERROR";
+    };
+
+    recognition.onend = () => {
+        status.textContent = "SYSTEM ONLINE";
+        core.classList.remove("listening");
+    };
+
+    try {
+        recognition.start();
+    } catch (error) {
+        speak("Unable to activate microphone.");
+    }
+}
+
+core.addEventListener("click", startListening);
+
+core.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        startListening();
+    }
+});
+
+window.addEventListener("pagehide", stopCamera);
+
+</script>
+
+</body>
+</html>
